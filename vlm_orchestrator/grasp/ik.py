@@ -174,11 +174,15 @@ def forward_kinematics(q: np.ndarray) -> np.ndarray:
     Returns:
         (4, 4) T_base_hand.
     """
+    return _forward_kinematics_stack(np.array([[_rotz_4x4(a)] for a in q]))[0]
+
+
+def _forward_kinematics_stack(rotations: np.ndarray) -> np.ndarray:
+    """Flange poses of n configurations at once: ``rotations[i]`` is joint i's (n, 4, 4) rotations about z."""
     T = np.eye(4)
     for i in range(7):
-        T = T @ _ORIGIN_TRANSFORMS[i] @ _rotz_4x4(q[i])
-    T = T @ _T_FLANGE_HAND
-    return T
+        T = T @ _ORIGIN_TRANSFORMS[i] @ rotations[i]
+    return T @ _T_FLANGE_HAND
 
 
 def forward_kinematics_joint7(q: np.ndarray) -> np.ndarray:
@@ -247,29 +251,34 @@ def jacobian(
     Rows 0–2: linear velocity (dx, dy, dz).
     Rows 3–5: angular velocity (wx, wy, wz).
     """
-    fk = (
-        (lambda qi: forward_kinematics_with_tcp(qi, T_flange_to_tcp))
-        if T_flange_to_tcp is not None
-        else forward_kinematics
-    )
+    return _pose_and_jacobian(q, T_flange_to_tcp, eps)[1]
 
-    J = np.zeros((6, 7))
+
+def _pose_and_jacobian(
+    q: np.ndarray,
+    T_flange_to_tcp: np.ndarray | None = None,
+    eps: float = 1e-6,
+) -> tuple[np.ndarray, np.ndarray]:
+    """FK of q and the central-difference Jacobian, the 15 chains (q, q ± eps on each joint) in one stack."""
+    rotations = np.empty((7, 15, 4, 4))
     for i in range(7):
-        q_p = q.copy(); q_p[i] += eps
-        q_m = q.copy(); q_m[i] -= eps
-        Tp = fk(q_p)
-        Tm = fk(q_m)
+        rotations[i] = _rotz_4x4(q[i])
+        rotations[i, 1 + i] = _rotz_4x4(q[i] + eps)
+        rotations[i, 8 + i] = _rotz_4x4(q[i] - eps)
+    T = _forward_kinematics_stack(rotations)
+    if T_flange_to_tcp is not None:
+        T = T @ T_flange_to_tcp
+    Tp, Tm = T[1:8], T[8:]
 
-        # Linear part
-        J[:3, i] = (Tp[:3, 3] - Tm[:3, 3]) / (2 * eps)
-
-        # Angular part (from skew-symmetric part of dR)
-        dR = Tp[:3, :3] @ Tm[:3, :3].T
-        J[3, i] = (dR[2, 1] - dR[1, 2]) / (2 * eps)
-        J[4, i] = (dR[0, 2] - dR[2, 0]) / (2 * eps)
-        J[5, i] = (dR[1, 0] - dR[0, 1]) / (2 * eps)
-
-    return J
+    J = np.empty((6, 7))
+    # Linear part
+    J[:3] = ((Tp[:, :3, 3] - Tm[:, :3, 3]) / (2 * eps)).T
+    # Angular part (from skew-symmetric part of dR)
+    dR = Tp[:, :3, :3] @ Tm[:, :3, :3].transpose(0, 2, 1)
+    J[3] = (dR[:, 2, 1] - dR[:, 1, 2]) / (2 * eps)
+    J[4] = (dR[:, 0, 2] - dR[:, 2, 0]) / (2 * eps)
+    J[5] = (dR[:, 1, 0] - dR[:, 0, 1]) / (2 * eps)
+    return T[0], J
 
 
 # ======================================================================
@@ -327,16 +336,10 @@ def inverse_kinematics(
 
     Returns ``(q_solution, converged)``.
     """
-    fk = (
-        (lambda qi: forward_kinematics_with_tcp(qi, T_flange_to_tcp))
-        if T_flange_to_tcp is not None
-        else forward_kinematics
-    )
-
     q = q_init.copy().astype(np.float64)
 
     for it in range(max_iters):
-        T_cur = fk(q)
+        T_cur, J = _pose_and_jacobian(q, T_flange_to_tcp)
         err = _pose_error(T_cur, T_target)
 
         pos_err = np.linalg.norm(err[:3])
@@ -349,7 +352,6 @@ def inverse_kinematics(
             )
             return q, True
 
-        J = jacobian(q, T_flange_to_tcp)
         JJT = J @ J.T + (damping ** 2) * np.eye(6)
         dq = J.T @ np.linalg.solve(JJT, err)
 
