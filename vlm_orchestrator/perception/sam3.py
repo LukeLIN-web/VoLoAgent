@@ -31,6 +31,8 @@ Requires ``sam3>=0.1.0`` package (uses native API, no transformers dependency).
 
 from __future__ import annotations
 
+import collections
+import hashlib
 import logging
 import os
 import time
@@ -45,6 +47,10 @@ logger = logging.getLogger(__name__)
 _SAM3_IMG_SIZE = 1008
 _SAM3_MEAN = (0.5, 0.5, 0.5)
 _SAM3_STD = (0.5, 0.5, 0.5)
+# Recent images whose backbone features and per-phrase detections are kept: a client that gets no detection asks
+# again on the same image with other phrases, and the server tries simpler variants on it, while up to 16
+# evaluation workers share one server.
+_CACHED_IMAGES = 32
 
 
 def _preprocess_image(image: np.ndarray, device: str) -> tuple[torch.Tensor, int, int]:
@@ -171,6 +177,7 @@ class SAM3Detector:
         self.mask_threshold = mask_threshold
         self.last_top_score = 0.0   # best raw score of the last detect_and_segment call, kept or not
         self._model = None
+        self._images = collections.OrderedDict()   # image digest -> {"backbone": ..., "detections": {...}}
 
     def _ensure_loaded(self):
         """Lazy-load the model on first use."""
@@ -256,21 +263,16 @@ class SAM3Detector:
         m_threshold = mask_threshold or self.mask_threshold
         orig_h, orig_w = image.shape[:2]
 
-        # Preprocess
-        img_tensor, _, _ = _preprocess_image(image, self.device)
+        image_entry = self._image_entry(image)
+        phrase_key = (text_prompt, threshold, m_threshold)
+        if phrase_key in image_entry["detections"]:
+            detections, self.last_top_score = image_entry["detections"][phrase_key]
+            logger.info(f"SAM3 cached detections for '{text_prompt}': {len(detections)}")
+            return [dict(d, box=list(d["box"]), mask=d["mask"].copy()) for d in detections]
 
-        # Build input datapoint
-        batch = _build_batched_datapoint(img_tensor, text_prompt, self.device)
-
-        # Forward pass
+        batch = _build_batched_datapoint(image_entry["backbone"]["img_batch_all_stages"], text_prompt, self.device)
         t0 = time.time()
-        with torch.no_grad():
-            output = self._model(batch)
-
-        # Extract last-stage output.
-        # SAM3Output is initialised with IterMode.LAST_STEP_PER_STAGE,
-        # so output[0] gives the final decoder step of the first (only) stage.
-        last_out = output[0]  # dict with pred_logits, pred_boxes, pred_masks, …
+        last_out = self._ground(image_entry["backbone"], batch)
         elapsed = time.time() - t0
 
         # --- Post-process ---
@@ -364,12 +366,49 @@ class SAM3Detector:
 
         # Sort by score descending
         detections.sort(key=lambda d: d["score"], reverse=True)
+        image_entry["detections"][phrase_key] = (
+            [dict(d, box=list(d["box"]), mask=d["mask"].copy()) for d in detections], self.last_top_score)
 
         logger.debug(
             f"SAM3: {len(detections)} detections for '{text_prompt}' "
             f"on {orig_w}×{orig_h} image ({elapsed * 1000:.0f}ms)"
         )
         return detections
+
+    def _image_entry(self, image: np.ndarray) -> dict:
+        """The cache entry of *image*, its backbone features computed on first sight; most recent last."""
+        key = (image.shape, hashlib.blake2b(np.ascontiguousarray(image).tobytes(), digest_size=16).digest())
+        entry = self._images.pop(key, None)
+        if entry is None:
+            img_tensor, _, _ = _preprocess_image(image, self.device)
+            with torch.no_grad():
+                backbone = {"img_batch_all_stages": img_tensor, **self._model.backbone.forward_image(img_tensor)}
+            entry = {"backbone": backbone, "detections": {}}
+        self._images[key] = entry
+        while len(self._images) > _CACHED_IMAGES:
+            self._images.popitem(last=False)
+        return entry
+
+    def _ground(self, image_backbone: dict, batch) -> dict:
+        """``Sam3Image.forward`` on *batch* with the image half already computed: the text features, then one
+        grounding step (``num_interactive_steps_val`` is 0 in eval), as the official ``Sam3Processor`` reuses one
+        image's ``forward_image`` across text prompts."""
+        from sam3.model.geometry_encoders import Prompt
+
+        find_input = batch.find_inputs[0]
+        with torch.no_grad():
+            backbone_out = dict(image_backbone)
+            backbone_out.update(self._model.backbone.forward_text(batch.find_text_batch, device=self.device))
+            return self._model.forward_grounding(
+                backbone_out=backbone_out,
+                find_input=find_input,
+                find_target=batch.find_targets[0],
+                geometric_prompt=Prompt(
+                    box_embeddings=find_input.input_boxes,
+                    box_mask=find_input.input_boxes_mask,
+                    box_labels=find_input.input_boxes_label,
+                ).clone(),
+            )
 
     # ------------------------------------------------------------------
     # GDino-compatible interface (drop-in replacement)
