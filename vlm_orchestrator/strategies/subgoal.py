@@ -23,6 +23,7 @@ from .subgoal_base import (
     CHECK_DONE_SHARED_PROMPT,
     CHECK_DONE_SHARED_PROMPT_VLABENCH,
     DECOMPOSE_SHARED_PROMPT,
+    DECOMPOSE_SHARED_PROMPT_LITERAL,
     DECOMPOSE_SHARED_PROMPT_VLABENCH,
     MAX_RECYCLES,
     SubgoalBaseStrategy,
@@ -67,6 +68,9 @@ Output ONLY valid JSON (no markdown, no explanation):
 """
 
 DECOMPOSE_SYSTEM_PROMPT = DECOMPOSE_SHARED_PROMPT + _DECOMPOSE_FORMAT_SUFFIX
+DECOMPOSE_SYSTEM_PROMPT_LITERAL = (
+    DECOMPOSE_SHARED_PROMPT_LITERAL + _DECOMPOSE_FORMAT_SUFFIX
+)
 DECOMPOSE_SYSTEM_PROMPT_VLABENCH = (
     DECOMPOSE_SHARED_PROMPT_VLABENCH + _DECOMPOSE_FORMAT_SUFFIX
 )
@@ -209,11 +213,10 @@ class SubgoalStrategy(SubgoalBaseStrategy):
             f'Scene instruction: "{instruction}"', image, extra,
         )
 
-        decompose_prompt = (
-            DECOMPOSE_SYSTEM_PROMPT_VLABENCH
-            if self.ctx.prompt_style == "vlabench"
-            else DECOMPOSE_SYSTEM_PROMPT
-        )
+        decompose_prompt = {
+            "vlabench": DECOMPOSE_SYSTEM_PROMPT_VLABENCH,
+            "literal": DECOMPOSE_SYSTEM_PROMPT_LITERAL,
+        }.get(self.ctx.prompt_style, DECOMPOSE_SYSTEM_PROMPT)
         decompose_prompt = _with_vla_front_cam_note(
             decompose_prompt,
             use_front_camera=bool(

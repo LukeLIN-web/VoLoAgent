@@ -593,7 +593,7 @@ def main():
     )
     parser.add_argument(
         "--prompt-style",
-        choices=["default", "vlabench"],
+        choices=["default", "vlabench", "literal"],
         default="default",
         help="System-prompt variant for subgoal decomposition / monitor / "
              "recycle. 'default' is tuned for robolab/LIBERO pick-and-place "
@@ -602,7 +602,8 @@ def main():
              "tasks and only expand object names when the scene visibly "
              "demands disambiguation — recommended when the underlying VLA "
              "was fine-tuned on specific prompt phrasings (e.g. VLABench's "
-             "pi05-primitive-10task).",
+             "pi05-primitive-10task). 'literal' copies an instruction that "
+             "is already a robot command verbatim as the only subgoal.",
     )
     parser.add_argument(
         "--log-dir",
