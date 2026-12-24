@@ -146,6 +146,7 @@ class ProxyConfig:
         backend: Backend | None = None,
         vla_obs_key_remap: str = "none",
         client_protocol: str = "openpi",
+        defer_subgoal_until_release_s: float = 0.0,
         # ----- backward-compat shim (used by tests / old call-sites) -----
         vlm=None,
         rewrite_strategy: str = "first_per_episode",
@@ -172,6 +173,7 @@ class ProxyConfig:
         )
         self.vla_obs_key_remap = vla_obs_key_remap
         self.client_protocol = client_protocol
+        self.defer_subgoal_until_release_s = defer_subgoal_until_release_s
 
         # Frontend / backend default to openpi WebSocket on both sides
         # (the only supported configuration before Option D).  Other
@@ -486,6 +488,10 @@ class OrchestratorProxy:
                 # chunks.  Strategies should prefer state.episode_step
                 # over state.infer_count for cadence gating.
                 client_step = obs.pop("__step", None)
+                # Never shown to the VLM: they only time the hand-over to the
+                # next subgoal (--defer-subgoal-until-release).
+                gripper_closed = obs.pop("__gripper_closed", None)
+                arm_at_rest = obs.pop("__arm_at_rest", None)
                 if client_step is not None:
                     state.episode_step = int(client_step)
                 else:
@@ -547,6 +553,10 @@ class OrchestratorProxy:
                             logger.exception(
                                 "[task_failure_logger] end failed"
                             )
+
+                    state.vla_prompt_sent = None
+                    state.handover_deferred_since = None
+                    state.done_deferred_since = None
 
                     self._last_instruction = client_prompt
                     next_ep_id = self._current_episode_id + 1
@@ -611,6 +621,15 @@ class OrchestratorProxy:
                 obs, state = await asyncio.to_thread(
                     self.config.strategy.process, obs, state,
                 )
+
+                # A check can say "next" while the VLA still holds the object
+                # over its target.
+                prompt = self._gate_handover(
+                    state, obs.get(self.config.prompt_key),
+                    gripper_closed, arm_at_rest,
+                )
+                if prompt != obs.get(self.config.prompt_key):
+                    obs = {**obs, self.config.prompt_key: prompt}
 
                 # Aspect-1: passive failure log.  Reads ``obs["gt_state"]``
                 # (if present) and emits structured events.  Side-effect
@@ -858,7 +877,10 @@ class OrchestratorProxy:
 
                 # The strategy is finished: ask the eval client to end the
                 # episode now rather than hold until its time limit.
-                if state.episode_done:
+                if state.episode_done and not (
+                    gripper_closed
+                    and self._within_defer(state, "done_deferred_since")
+                ):
                     response["__episode_done"] = True
 
                 # Frame-level metadata for annotated videos
@@ -1034,6 +1056,28 @@ class OrchestratorProxy:
                 f"Session ended for {remote}: "
                 f"{state.infer_count} inferences"
             )
+
+    # ------------------------------------------------------------------
+    # Hand-over between subgoals (--defer-subgoal-until-release)
+    # ------------------------------------------------------------------
+
+    def _within_defer(self, state: SessionState, since_field: str) -> bool:
+        """Hold back for at most ``defer_subgoal_until_release_s``, counted from the first call."""
+        now = time.monotonic()
+        if getattr(state, since_field) is None:
+            setattr(state, since_field, now)
+        return now - getattr(state, since_field) < self.config.defer_subgoal_until_release_s
+
+    def _gate_handover(self, state: SessionState, prompt, gripper_closed, arm_at_rest):
+        """The prompt the VLA gets: the strategy's, or the previous one while the hand-over is held back."""
+        previous = state.vla_prompt_sent
+        if (previous is not None and prompt != previous
+                and (gripper_closed or arm_at_rest is False)
+                and self._within_defer(state, "handover_deferred_since")):
+            return previous
+        state.handover_deferred_since = None
+        state.vla_prompt_sent = prompt
+        return prompt
 
     # ------------------------------------------------------------------
     # Trajectory collection (for fine-tuning data)

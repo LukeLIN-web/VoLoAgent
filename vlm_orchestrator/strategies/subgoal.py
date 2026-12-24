@@ -217,6 +217,11 @@ class SubgoalStrategy(SubgoalBaseStrategy):
             "vlabench": DECOMPOSE_SYSTEM_PROMPT_VLABENCH,
             "literal": DECOMPOSE_SYSTEM_PROMPT_LITERAL,
         }.get(self.ctx.prompt_style, DECOMPOSE_SYSTEM_PROMPT)
+        if self.ctx.subgoal_table:
+            decompose_prompt = decompose_prompt.replace(
+                _DECOMPOSE_FORMAT_SUFFIX,
+                "\n\n" + self.ctx.subgoal_table.strip() + _DECOMPOSE_FORMAT_SUFFIX,
+            )
         decompose_prompt = _with_vla_front_cam_note(
             decompose_prompt,
             use_front_camera=bool(

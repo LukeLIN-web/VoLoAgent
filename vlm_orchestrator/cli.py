@@ -9,6 +9,7 @@ import argparse
 import logging
 import os
 import sys
+from pathlib import Path
 
 
 def main():
@@ -606,6 +607,30 @@ def main():
              "is already a robot command verbatim as the only subgoal.",
     )
     parser.add_argument(
+        "--subgoal-table",
+        default=None,
+        metavar="FILE",
+        help="Text inserted into the subgoal decomposition prompt before its "
+             "output format, e.g. the instructions the VLA was trained on, to "
+             "be copied word for word.",
+    )
+    parser.add_argument(
+        "--end-episode-when-done",
+        action="store_true",
+        help="Send ``__episode_done`` to the client once the VLM judges the "
+             "whole task done.",
+    )
+    parser.add_argument(
+        "--defer-subgoal-until-release",
+        type=float,
+        default=0.0,
+        metavar="S",
+        help="While the client reports a closed gripper (``__gripper_closed``) "
+             "or arms away from their rest pose (``__arm_at_rest`` false), hold "
+             "back the next subgoal, and the episode end while the gripper is "
+             "closed, for at most S seconds.",
+    )
+    parser.add_argument(
         "--log-dir",
         default=None,
         help="Directory to log rewrites as JSONL (default: no logging)",
@@ -871,6 +896,7 @@ def main():
         backend=backend,
         vla_obs_key_remap=args.vla_obs_key_remap,
         client_protocol=args.client_protocol,
+        defer_subgoal_until_release_s=args.defer_subgoal_until_release,
     )
 
     proxy = OrchestratorProxy(config)
@@ -1078,6 +1104,8 @@ def _build_strategy(args):
         vla_host=args.vla_host,
         vla_port=args.vla_port,
         prompt_style=getattr(args, "prompt_style", "default"),
+        subgoal_table=Path(args.subgoal_table).read_text() if getattr(args, "subgoal_table", None) else None,
+        end_episode_when_done=getattr(args, "end_episode_when_done", False),
     )
 
     if args.mode == "rewrite":

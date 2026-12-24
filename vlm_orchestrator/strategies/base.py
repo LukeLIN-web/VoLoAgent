@@ -114,9 +114,16 @@ class SessionState:
     tool_chain_subgoal_calls: int = 0     # tool calls on the current subgoal
     tool_chain_tool_calls: int = 0        # tool calls in the episode
     tool_chain_task_done: bool = False    # last subgoal advanced
-    # The strategy has nothing left to do this episode (grasp_probe); the
-    # proxy then asks the eval client to end it early (``__episode_done``).
+    # The strategy has nothing left to do this episode (grasp_probe, or
+    # --end-episode-when-done); the proxy then asks the eval client to end it
+    # early (``__episode_done``).
     episode_done: bool = False
+    task_done_by_vlm: bool = False        # recycle check: the whole task is done
+    # --defer-subgoal-until-release: the prompt last sent to the VLA, and since
+    # when the next one / the episode end is held back.
+    vla_prompt_sent: str | None = None
+    handover_deferred_since: float | None = None
+    done_deferred_since: float | None = None
     tool_chain_aborted: bool = False      # VLM said abort or cap hit
     # Last tool's outcome (None on the first cycle).  Read by the
     # next vlm_step call so the VLM can reason about what just
@@ -197,6 +204,10 @@ class StrategyContext:
     # when the scene visibly demands disambiguation — chosen to avoid
     # injecting prompt distribution shift into VLABench's pi05 fine-tune.
     prompt_style: str = "default"
+    # Text inserted into the decomposition prompt before its output format.
+    subgoal_table: str | None = None
+    # Set ``SessionState.episode_done`` once the VLM judges the whole task done.
+    end_episode_when_done: bool = False
 
     def get_image(self, obs: dict) -> np.ndarray | None:
         """Return the primary camera image from an observation, or None."""

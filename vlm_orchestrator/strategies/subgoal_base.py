@@ -868,6 +868,7 @@ class SubgoalBaseStrategy(OrchestrationStrategy):
         state.subgoals = []
         state.current_subgoal_idx = 0
         state.episode_done = False
+        state.task_done_by_vlm = False
         state.step_at_last_check = state.episode_step
         state.step_at_subgoal_start = state.episode_step
         self._recycle_count = 0
@@ -1270,6 +1271,9 @@ class SubgoalBaseStrategy(OrchestrationStrategy):
                         "  VLM handler: last subgoal done, "
                         "all subgoals complete"
                     )
+                    state.task_done_by_vlm = True
+                if state.task_done_by_vlm and self.ctx.end_episode_when_done:
+                    state.episode_done = True
 
         elif result.action == ACTION_REPLAN:
             logger.info(
@@ -3511,6 +3515,7 @@ class SubgoalBaseStrategy(OrchestrationStrategy):
         Returns ``True`` if new subgoals were set up.
         """
         self._recycle_count += 1
+        state.task_done_by_vlm = False
         logger.info(
             f"  Recycling attempt {self._recycle_count}/{MAX_RECYCLES}"
         )
@@ -3583,6 +3588,7 @@ class SubgoalBaseStrategy(OrchestrationStrategy):
             data = parse_json(raw)
             if data.get("done", False) or not data.get("subgoals"):
                 print(f"[RECYCLE] ❌ VLM says done/no subgoals: {data}")
+                state.task_done_by_vlm = True
                 state.log({
                     "type": "recycle_rejected",
                     "reason": "done=true or empty subgoals",
